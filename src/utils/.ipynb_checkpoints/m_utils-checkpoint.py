@@ -31,7 +31,6 @@ import sys
 from sys import exit
 import json
 import argparse
-#from utils import parse_args
 
 
 class arg_parser:
