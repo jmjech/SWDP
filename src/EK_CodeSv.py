@@ -13,7 +13,8 @@ from pathlib import Path
 from sys import exit
 #from dask.distributed import Client
 import xarray as xr
-from matplotlib.pyplot import figure, show, subplots_adjust, get_cmap, cm
+#import matplotlib as mpl
+from matplotlib.pyplot import figure, show, subplots_adjust, cm
 #import matplotlib.ticker as mtick
 import matplotlib.dates as mdates
 import hvplot.xarray
@@ -118,11 +119,11 @@ def parse_fnames(args):
     # data file names
     if (pars_dict['path_config']):
             ct = 0
-            for f in pars_dict['path_config']['EK_data_filenames']:
+            for f in pars_dict['path_config']['nc_data_filenames']:
                 EKfn_dict['f'+str(ct)] = {
-                    'EK_data_path' : Path(pars_dict['path_config']['EK_data_path']),
+                    'EK_data_path' : Path(pars_dict['path_config']['nc_data_dir']),
                     'EK_data_filenames' : Path(f),
-                    'save_path' : Path(pars_dict['path_config']['save_path'])
+                    'save_path' : Path(pars_dict['path_config']['derived_dir'])
                     }
                 print('Data File: ', EKfn_dict['f'+str(ct)]['EK_data_path'] / 
                     EKfn_dict['f'+str(ct)]['EK_data_filenames'])
@@ -293,7 +294,7 @@ def display_echograms(xrds, display_var, nrow=2, ncol=1, rv='echo_range',
     # the range values are the upper limit of the range/depth bin
     ymin = xrds[rv].values[0]
     zoomymin = ymin
-    nrange = xrds.dims[rv]
+    nrange = xrds.sizes[rv]
     rint = float(re.findall(r"[-+]?(?:\d*\.*\d+)", 
                  xrds[display_var].attrs['range_meter_interval'])[0])
     # add the range interval to the last range
@@ -316,7 +317,7 @@ def display_echograms(xrds, display_var, nrow=2, ncol=1, rv='echo_range',
     dt = int(re.findall(r'\d+', dtstr)[0])
     tunit = re.findall('[a-zA-Z]+', dtstr)[0]
     # number of pings
-    nping = xrds.dims['ping_time']
+    nping = xrds.sizes['ping_time']
     xmax = xrds.ping_time.values[nping-1]
     zoomxmax = xmax
     xlims = [xmin, xmax]
@@ -352,7 +353,8 @@ def display_echograms(xrds, display_var, nrow=2, ncol=1, rv='echo_range',
         ptitle = pars['plotting'][display_var]['title']
 
     if (display_var == 'PWcode'):
-        colormap = cm.get_cmap(colormap, abs(dBmax-dBmin))
+        #colormap = cm.get_cmap(colormap, abs(dBmax-dBmin))
+        colormap = plt.colormaps[colormap].resampled(int(abs(dBmax-dBmin)))
 
     nrow = 2
     ncol = 1
@@ -676,7 +678,7 @@ def Sv_to_dict(Svsub, rv='echo_range'):
 
     Svsub_dict = {}
     #for pidx in range(2):
-    for pidx in range(Svsub.dims['ping_time']):
+    for pidx in range(Svsub.sizes['ping_time']):
         tmpt = Svsub.isel(ping_time=pidx)
         tmptf = tmpt.isel(frequency_nominal=0)
         Svmask = ~np.isnan(tmptf.Sv)
@@ -757,7 +759,6 @@ def PW_code(Svarr, eqval):
     return(codearray)
 
 
-
 def  write_csv(Svsub_dict, pars):
     '''
     write the codes to a file
@@ -767,10 +768,11 @@ def  write_csv(Svsub_dict, pars):
     '''
 
     # create the output directory if needed
-    if (create_directory(Path(pars['path_config']['save_path']))):
+    if (create_directory(Path(pars['path_config']['derived_dir']))):
         # create the output file name
         fnout = Path(pars['plotting']['Sv']['title']+'.csv')
-        outfile = pars['path_config']['save_path'] / fnout 
+        outfile = pars['path_config']['derived_dir'] / fnout 
+        print(f'Writing: {outfile}')
 
         # write a header line
         hdr = 'DateTime,depth_m' 
@@ -873,7 +875,7 @@ def main(args):
 
     # new/old? version of Echopype has beam as a dimension, select beam=1
     # assume there is only one beam for now
-    if [dim for dim in Sv.Sv.dims if dim == 'beam']:
+    if [dim for dim in Sv.Sv.sizes if dim == 'beam']:
         Sv = Sv.sel(beam='1').drop_vars('beam')
 
     # background noise reduction
@@ -895,9 +897,9 @@ def main(args):
     Sv = ep.consolidate.swap_dims_channel_frequency(Sv)
 
     # apply a bubble layer line where values above it are nan
-    if (pars_dict['data_reduction']['bubble_line_apply']):
-        Sv = fixed_line(Sv, z=pars_dict['data_reduction']['bubble_line_m'],
-                            ab=pars_dict['data_reduction']['bubble_line_ab'],
+    if (pars_dict['data_reduction']['fixed_line_apply']):
+        Sv = fixed_line(Sv, z=pars_dict['data_reduction']['fixed_line_m'],
+                            ab=pars_dict['data_reduction']['fixed_line_ab'],
                             rv=pars_dict['data_reduction']['range_var'])
     # apply maximum depth lines where values below it are set to nan
     # these are frequency dependent
@@ -907,7 +909,7 @@ def main(args):
     #                        rv=pars_dict['data_reduction']['range_var'])
 
 
-    #HB1603_SpermWhaleDive_Span0.2_07032016_1853_UTC_depth.evl read Echoview line files
+    # read Echoview line files
     # EVLdict has top level key of the file name and a dictionary under
     # that with time as keys and depths as values
     # use echoregions to read and manipulate the EVL file and data
@@ -939,40 +941,50 @@ def main(args):
     if (len(pars_dict['analysis']['frequency_list']) > 0):
         Sv_sub = Sv_subset_f(Sv, pars_dict)
 
-    # code the Sv_sub arrays
-    codearr = PW_code(Sv_sub, pars_dict['analysis']['eqval'])
-    # add the code array to the Sv data set
-    Sv_sub = Sv_sub.assign(PWcode=(('ping_time',
-                           pars_dict['data_reduction']['range_var']), codearr,
-                           Sv_sub.Sv.attrs))
+    # if opted, write Sv_sub to a netCDF file
+    if (pars_dict['output']['output_xarray_to_nc']):
+        fnout = Path(pars_dict['path_config']['nc_data_dir']) / \
+                Path(pars_dict['path_config']['xarray_output_filename'])
+        print(f'Writing {fnout}')
+        Sv_sub.to_netcdf(path=str(fnout))
+        #encoding={'Sv_sub': {'zlib': True, 'complevel': 4}}
+        #Sv_sub.to_netcdf(path="output.nc" encoding=encoding)
 
-    # echogram
-    if (pars_dict['plotting']['PWcode']['plot'] == True):
-        display_echograms(Sv_sub, 'PWcode', nrow=2, ncol=1,
-                          rv=pars_dict['data_reduction']['range_var'], 
-                          evl=EVL_dict, pars=pars_dict)
+    if (pars_dict['analysis']['code_Sv']):
+        # code the Sv_sub arrays
+        codearr = PW_code(Sv_sub, pars_dict['analysis']['eqval'])
+        # add the code array to the Sv data set
+        Sv_sub = Sv_sub.assign(PWcode=(('ping_time',
+                               pars_dict['data_reduction']['range_var']), codearr,
+                               Sv_sub.Sv.attrs))
 
-    # get the data between the U99CI and L99CI
-    ulname = 'U99CI'
-    llname = 'L99CI'
-    Svsub_bl = between_lines(Sv_sub, EVL_dict, ulname, llname,
-                              rv=pars_dict['data_reduction']['range_var'])
+        # display coded echograms
+        if (pars_dict['plotting']['PWcode']['plot'] == True):
+            display_echograms(Sv_sub, 'PWcode', nrow=2, ncol=1,
+                              rv=pars_dict['data_reduction']['range_var'], 
+                              evl=EVL_dict, pars=pars_dict)
 
-    # echogram
-    #if (pars_dict['plotting']['Sv']['plot'] == True):
-    #    display_echograms(Sv_sub, 'Sv', nrow=2, ncol=1,
-    #                      rv=pars_dict['data_reduction']['range_var'], 
-    #                      evl=EVL_dict, pars=pars_dict)
+        # get the data between the U99CI and L99CI
+        ulname = 'U99CI'
+        llname = 'L99CI'
+        Svsub_bl = between_lines(Sv_sub, EVL_dict, ulname, llname,
+                                  rv=pars_dict['data_reduction']['range_var'])
 
-    # add the subset Sv & code data to a dictionary
-    Svsub_dict = Sv_to_dict(Svsub_bl, rv=pars_dict['data_reduction']['range_var'])
+        # echogram
+        #if (pars_dict['plotting']['Sv']['plot'] == True):
+        #    display_echograms(Sv_sub, 'Sv', nrow=2, ncol=1,
+        #                      rv=pars_dict['data_reduction']['range_var'], 
+        #                      evl=EVL_dict, pars=pars_dict)
 
-    # permutations
-    #fperm = list(itertools.permutations(range(nf),2))
+        # add the subset Sv & code data to a dictionary
+        Svsub_dict = Sv_to_dict(Svsub_bl, rv=pars_dict['data_reduction']['range_var'])
 
-    # write the codes to a .csv file
-    if pars_dict['output_to_csv']:
-        write_csv(Svsub_dict, pars_dict)
+        # permutations
+        #fperm = list(itertools.permutations(range(nf),2))
+
+        # write the codes to a .csv file
+        if pars_dict['output']['output_codes_to_csv']:
+            write_csv(Svsub_dict, pars_dict)
 
 
 if __name__=='__main__':
